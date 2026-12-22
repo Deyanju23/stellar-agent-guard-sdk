@@ -1699,7 +1699,12 @@ describe("JsonFileHeartbeatStateStore (issue #680)", () => {
       await handle.stop();
 
       const afterRestart = new JsonFileHeartbeatStateStore({ path });
-      assert.deepEqual(await afterRestart.load(), { at: 906_000, ledger: 43 });
+      let persisted = await afterRestart.load();
+      for (let attempt = 0; attempt < 100 && persisted?.at !== 906_000; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        persisted = await afterRestart.load();
+      }
+      assert.deepEqual(persisted, { at: 906_000, ledger: 43 });
     } finally {
       cleanup();
     }

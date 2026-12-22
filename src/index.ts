@@ -459,10 +459,13 @@ export {
 
 export {
   DEFAULT_HEARTBEAT_RETRY_OPTIONS,
+  HEARTBEAT_STATE_STORE_VERSION,
   HeartbeatBlockedError,
   HeartbeatDryRunError,
   HeartbeatIntervalError,
+  HeartbeatStateStoreError,
   InMemoryHeartbeatStateStore,
+  JsonFileHeartbeatStateStore,
   heartbeat,
   isRetryableHeartbeatFailure,
   readGuardStatus,
@@ -481,6 +484,7 @@ export {
   type HeartbeatStopResult,
   type HeartbeatSubmission,
   type HeartbeatSubmitContext,
+  type JsonFileHeartbeatStateStoreOptions,
   type SubmitHeartbeatParams,
 } from "./heartbeat.ts";
 

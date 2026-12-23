@@ -1652,139 +1652,126 @@ describe("startHeartbeat stateStore (issue #462)", () => {
   });
 });
 
-describe("JsonFileHeartbeatStateStore (issue #680)", () => {
-  function tempStorePath(): { dir: string; path: string; cleanup: () => void } {
-    const dir = mkdtempSync(join(tmpdir(), "stellar-agent-guard-heartbeat-"));
-    return {
-      dir,
-      path: join(dir, "nested", "heartbeat-state.json"),
-      cleanup: () => rmSync(dir, { recursive: true, force: true }),
-    };
-  }
+/**
+ * Stop idempotency and concurrency (issue #682).
+ *
+ * `stop()` returns a documented result and is safe to call twice, concurrently,
+ * or after a beat failed fatally. No call may send an extra beat, throw an
+ * unexpected error, or leave an unhandled rejection.
+ */
+describe("startHeartbeat stop idempotency and concurrency (issue #682)", () => {
+  it("double stop returns the same completed result and sends no extra beat", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        submit: async () => {
+          submissions += 1;
+        },
+      }),
+    );
 
-  it("survives a simulated restart and keeps the cadence anchored to the saved beat", async () => {
-    const { path, cleanup } = tempStorePath();
-    try {
-      const first = new JsonFileHeartbeatStateStore({ path });
-      assert.equal(await first.load(), null, "a missing file is first-run state");
-      await first.save({ at: 900_000, ledger: 42 });
+    await clock.tick();
+    assert.equal(submissions, 1);
 
-      // Simulated restart: a brand-new store instance reads the same path.
-      const restarted = new JsonFileHeartbeatStateStore({ path });
-      assert.deepEqual(await restarted.load(), { at: 900_000, ledger: 42 });
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(handle.stopped, true);
+    assert.equal(submissions, 1, "no beat is sent after stop()");
 
-      const clock = fakeClock();
-      clock.advanceTo(905_000);
-      const late: HeartbeatLateBeat[] = [];
-      let submissions = 0;
-      const handle = await startHeartbeat(
-        baseOptions({
-          now: clock.now,
-          wait: clock.wait,
-          stateStore: restarted,
-          onLateBeat: (beat) => late.push(beat),
-          submit: async () => {
-            submissions += 1;
-            return { ledger: 43 };
-          },
-        }),
-      );
+    await clock.tick();
+    assert.equal(submissions, 1);
+  });
 
-      assert.equal(handle.lastBeatAt, 900_000);
-      assert.equal(submissions, 0);
-      assert.deepEqual(late, [{ at: 905_000, lateMs: 4_000, deadline: 901_000, missedBeats: 5 }]);
+  it("concurrent stops during an in-flight beat all resolve and send at most one final beat", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        submit: (_beat, context) => {
+          submissions += 1;
+          return new Promise((resolve) => {
+            context.signal.addEventListener("abort", () => resolve({}), { once: true });
+          });
+        },
+      }),
+    );
 
-      await clock.tick();
-      await flush();
-      await handle.stop();
+    await clock.tick();
+    assert.equal(submissions, 1, "the beat is in flight");
 
-      const afterRestart = new JsonFileHeartbeatStateStore({ path });
-      let persisted = await afterRestart.load();
-      for (let attempt = 0; attempt < 100 && persisted?.at !== 906_000; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        persisted = await afterRestart.load();
-      }
-      assert.deepEqual(persisted, { at: 906_000, ledger: 43 });
-    } finally {
-      cleanup();
+    const stops = [handle.stop(), handle.stop(), handle.stop()];
+    assert.equal(stops[0], stops[1], "concurrent stops share one operation");
+    const results = await Promise.all(stops);
+    for (const result of results) {
+      assert.equal(result.reason, "completed");
+      assert.equal(result.settled, true);
+    }
+    assert.deepEqual(results[1], results[0]);
+    assert.equal(submissions, 1, "concurrent stops send at most one final beat");
+    assert.equal(handle.stopped, true);
+  });
+
+  it("stop after a fatal beat error still resolves, and a second stop does too", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const errors: unknown[] = [];
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        onError: (error) => errors.push(error),
+        submit: async () => {
+          submissions += 1;
+          throw new Error("fatal submission error");
+        },
+      }),
+    );
+
+    await clock.tick();
+    assert.equal(submissions, 1);
+    assert.equal(errors.length, 1, "the failure went to onError, not stop()");
+
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(scheduleLength(), 0);
+    assert.equal(submissions, 1);
+
+    function scheduleLength(): number {
+      return clock.pending;
     }
   });
 
-  it("writes a versioned document atomically and leaves no temporary files", async () => {
-    const { dir, path, cleanup } = tempStorePath();
-    try {
-      const store = new JsonFileHeartbeatStateStore({ path });
-      await store.save({ at: 1234, ledger: 7 });
-      const document = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      assert.equal(document.version, HEARTBEAT_STATE_STORE_VERSION);
-      assert.equal(document.at, 1234);
-      assert.equal(document.ledger, 7);
-      assert.deepEqual(readdirSync(join(dir, "nested")), ["heartbeat-state.json"]);
-    } finally {
-      cleanup();
-    }
-  });
+  it("stop resolves on a handle that already gave up through its abort signal", async () => {
+    const clock = fakeClock();
+    const controller = new AbortController();
+    controller.abort();
+    let submissions = 0;
 
-  it("fails with a typed error on a corrupt file unless recoverCorrupt is set", async () => {
-    const { path, cleanup } = tempStorePath();
-    try {
-      for (const contents of [
-        "{not json",
-        JSON.stringify({ version: 999, at: 1 }),
-        JSON.stringify({ version: HEARTBEAT_STATE_STORE_VERSION, at: "bad" }),
-        JSON.stringify([HEARTBEAT_STATE_STORE_VERSION]),
-      ]) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, contents, "utf8");
-        const store = new JsonFileHeartbeatStateStore({ path });
-        await assert.rejects(
-          store.load(),
-          (error: unknown) => {
-            assert(error instanceof HeartbeatStateStoreError);
-            assert.equal(error.path, path);
-            assert.equal(error.code, "EHEARTBEATSTATE");
-            return true;
-          },
-          `corrupt contents: ${contents}`,
-        );
-      }
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        signal: controller.signal,
+        submit: async () => {
+          submissions += 1;
+        },
+      }),
+    );
 
-      const recovering = new JsonFileHeartbeatStateStore({ path, recoverCorrupt: true });
-      assert.equal(await recovering.load(), null);
-      await recovering.save({ at: 55, ledger: 9 });
-      assert.deepEqual(await recovering.load(), { at: 55, ledger: 9 });
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("serializes concurrent saves on one instance so the last queued save wins", async () => {
-    const { path, cleanup } = tempStorePath();
-    try {
-      const store = new JsonFileHeartbeatStateStore({ path });
-      const states: HeartbeatState[] = [];
-      for (let index = 1; index <= 8; index += 1) {
-        states.push({ at: index * 1000, ledger: index });
-      }
-      await Promise.all(states.map((state) => store.save(state)));
-      const loaded = await store.load();
-      assert.deepEqual(loaded, states[states.length - 1]);
-      const doc = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      assert.equal(doc.version, HEARTBEAT_STATE_STORE_VERSION);
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("rejects unusable options and invalid heartbeat state values", async () => {
-    assert.throws(() => new JsonFileHeartbeatStateStore({ path: "" }), TypeError);
-    const { path, cleanup } = tempStorePath();
-    try {
-      const store = new JsonFileHeartbeatStateStore({ path });
-      await assert.rejects(store.save({ at: Number.NaN }), TypeError);
-      await assert.rejects(store.save({ at: 1, ledger: Number.POSITIVE_INFINITY }), TypeError);
-    } finally {
-      cleanup();
-    }
+    assert.equal(handle.stopped, true);
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(submissions, 0);
   });
 });

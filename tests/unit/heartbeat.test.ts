@@ -1821,8 +1821,16 @@ describe("JsonFileHeartbeatStateStore (issue #680)", () => {
       await flush();
       await handle.stop();
 
+      // The checkpoint write runs off the beat loop, so wait for the atomic
+      // rename to land before a fresh process reads it (slow on Windows).
       const afterRestart = new JsonFileHeartbeatStateStore({ path });
-      assert.deepEqual(await afterRestart.load(), { at: 906_000, ledger: 43 });
+      let persisted = await afterRestart.load();
+      const waitUntil = Date.now() + 2_000;
+      while (persisted?.ledger !== 43 && Date.now() < waitUntil) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        persisted = await afterRestart.load();
+      }
+      assert.deepEqual(persisted, { at: 906_000, ledger: 43 });
     } finally {
       cleanup();
     }

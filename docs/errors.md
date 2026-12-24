@@ -96,6 +96,7 @@ member, and this table is checked against the tuple in
 | `timeout` | `RpcTimeoutError.kind` | An RPC call was aborted or exceeded its timeout. |
 | `dry_run` | `HeartbeatDryRunError.kind` | A heartbeat ran as a dry run and was never submitted. |
 | `error` | `BroadcastError.kind`, `InvokeRetryError.kind` | A result-oriented failure outcome. |
+| `EHEARTBEATSTATE` | `HeartbeatStateStoreError.code` | A file-backed heartbeat state file is corrupt or has an unsupported version. |
 
 `PolicyFileReadError.code` is the platform errno string (`ENOENT`, `EACCES`,
 `EISDIR`, `EFBIG`) or `null`, not an SDK error code.

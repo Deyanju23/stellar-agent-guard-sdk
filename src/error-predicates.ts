@@ -12,11 +12,13 @@ import {
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   RateLimitedError,
   SignerTimeoutError,
   SigningError,
   SimulationError,
+  registerRetryablePredicate,
 } from "./errors.ts";
 import {
   HeartbeatBlockedError,
@@ -51,6 +53,7 @@ export const ERROR_CLASSIFIERS = {
   PolicyDecodeError: (error: unknown): boolean => error instanceof PolicyDecodeError,
   PolicyEncodeError: (error: unknown): boolean => error instanceof PolicyEncodeError,
   PolicyFileReadError: (error: unknown): boolean => error instanceof PolicyFileReadError,
+  PolicyFileTooLargeError: (error: unknown): boolean => error instanceof PolicyFileTooLargeError,
   PolicyValidationError: (error: unknown): boolean => error instanceof PolicyValidationError,
   RateLimitedError: (error: unknown): boolean => error instanceof RateLimitedError,
   RpcTimeoutError: (error: unknown): boolean => error instanceof RpcTimeoutError,
@@ -90,6 +93,7 @@ export function classifyKnownError(error: unknown): KnownErrorClass | undefined 
   if (error instanceof FeeCapExceededError) return "FeeCapExceededError";
   if (error instanceof ContractResponseError) return "ContractResponseError";
   if (error instanceof PolicyDecodeError) return "PolicyDecodeError";
+  if (error instanceof PolicyFileTooLargeError) return "PolicyFileTooLargeError";
   if (error instanceof PolicyFileReadError) return "PolicyFileReadError";
   if (error instanceof PolicyValidationError) return "PolicyValidationError";
   if (error instanceof AdapterMappingError) return "AdapterMappingError";
@@ -116,6 +120,7 @@ export function errorDisposition(name: KnownErrorClass): ErrorDisposition {
     case "PolicyDecodeError":
     case "PolicyEncodeError":
     case "PolicyFileReadError":
+    case "PolicyFileTooLargeError":
     case "PolicyValidationError":
     case "SignerTimeoutError":
     case "SigningError":
@@ -192,6 +197,9 @@ export function isRetryable(error: unknown): boolean {
     return false;
   }
 }
+
+// Serialized errors derive `retryable` from this same classifier.
+registerRetryablePredicate(isRetryable);
 
 function isTransportFailure(error: unknown): boolean {
   return (

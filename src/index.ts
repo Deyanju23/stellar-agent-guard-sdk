@@ -27,13 +27,16 @@ export {
   BroadcastError,
   ContractResponseError,
   FeeCapExceededError,
+  GUARD_ERROR_CODES,
   GuardError,
   GuardUndeterminedError,
   InvalidFeeCeilingError,
   InvalidInputError,
+  isGuardError,
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   SignerTimeoutError,
   SigningError,
@@ -44,7 +47,10 @@ export {
 export { isFailClosed, isRetryable } from "./error-predicates.ts";
 export type { ErrorDisposition, KnownErrorClass } from "./error-predicates.ts";
 
-export type { PolicyEncodingFailure, PolicyEncodingRuleId } from "./errors.ts";
+export type { GuardErrorCode, PolicyEncodingFailure, PolicyEncodingRuleId } from "./errors.ts";
+
+export { toUserMessage } from "./user-message.ts";
+export type { UserMessage } from "./user-message.ts";
 
 export { FakeClock, systemClock } from "./clock.ts";
 
